@@ -1,0 +1,17 @@
+{
+  "name": "com.amd.fsr",
+  "version": "1.0.0",
+  "displayName": "AMD",
+  "description": "AMD FSR for Unity.",
+  "unity": "2022.3",
+ "keywords": [
+    "graphics",
+    "performance",
+    "rendering",
+    "render"
+  ],
+  "author": {
+    "name": "Hao Zheng"
+  }
+}
+

@@ -1,0 +1,620 @@
+using System;
+using System.Runtime.InteropServices;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace AMD
+{
+    public class FSR
+    {
+        public struct FSRGenReactiveParam
+        {
+            [System.Flags]
+            public enum FlagBits
+            {
+                FFX_FSR_AUTOREACTIVEFLAGS_APPLY_TONEMAP = (1 << 0),
+                FFX_FSR_AUTOREACTIVEFLAGS_APPLY_INVERSETONEMAP = (1 << 1),
+                FFX_FSR_AUTOREACTIVEFLAGS_APPLY_THRESHOLD = (1 << 2),
+                FFX_FSR_AUTOREACTIVEFLAGS_USE_COMPONENTS_MAX = (1 << 3)
+            }
+            public Texture colorOpaqueOnly;
+            public Texture colorPreUpscale;
+            public Texture outReactive;
+            public UInt32 renderSizeWidth;
+            public UInt32 renderSizeHeight;
+            public float scale;
+            public float cutoffThreshold;
+            public float binaryValue;
+            public UInt32 flags;
+        }
+
+        public struct FSRExecuteParam
+        {
+            [System.Flags]
+            public enum FlagBits
+            {
+                FFX_FSR_FLAG_DRAW_DEBUG_VIEW = (1 << 0),
+                FFX_FSR_FLAG_NON_LINEAR_COLOR_SRGB = (1 << 1),
+                FFX_FSR_FLAG_NON_LINEAR_COLOR_PQ = (1 << 2)
+            }
+            public Texture color;
+            public Texture depth;
+            public Texture motionVectors;
+            public Texture exposure;
+            public Texture reactive;
+            public Texture transparencyAndComposition;
+            public Texture output;
+            public float jitterOffsetX;
+            public float jitterOffsetY;
+            public float motionVectorScaleX;
+            public float motionVectorScaleY;
+            public UInt32 renderSizeWidth;
+            public UInt32 renderSizeHeight;
+            public bool enableSharpening;
+            public float sharpness;
+            public float frameTimeDelta;
+            public float preExposure;
+            public bool reset;
+            public float cameraNear;
+            public float cameraFar;
+            public float cameraFOV;
+            public UInt32 flags;
+        }
+
+        private enum TextureName
+        {
+            INVALID = 0,
+            FSR_COLOR = 1,
+            FSR_DEPTH,
+            FSR_MOTION_VECTORS,
+            FSR_EXPOSURE,
+            FSR_REACTIVE,
+            FSR_TRANSPARENT_AND_COMPOSITION,
+            FSR_OUTPUT,
+            FSR_COLOR_OPAQUE_ONLY,
+            FSR_COLOR_PRE_UPSCALE,
+            MAX
+        }
+        [System.Flags]
+        private enum PassEvent
+        {
+            INVALID = 0,
+            INITIALIZE = 1,
+            DISPATCH,
+            REACTIVEMASK,
+            DESTROY,
+            MAX
+        };
+
+        public struct FSRInitParam
+        {
+            [System.Flags]
+            public enum FlagBits
+            {
+                FFX_FSR_ENABLE_HIGH_DYNAMIC_RANGE = (1 << 0),
+                FFX_FSR_ENABLE_DISPLAY_RESOLUTION_MOTION_VECTORS = (1 << 1),
+                FFX_FSR_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION = (1 << 2),
+                FFX_FSR_ENABLE_DEPTH_INVERTED = (1 << 3),
+                FFX_FSR_ENABLE_DEPTH_INFINITE = (1 << 4),
+                FFX_FSR_ENABLE_AUTO_EXPOSURE = (1 << 5),
+                FFX_FSR_ENABLE_DYNAMIC_RESOLUTION = (1 << 6),
+                FFX_FSR_ENABLE_DEBUG_CHECKING = (1 << 7),
+                FFX_FSR_ENABLE_NON_LINEAR_COLORSPACE = (1 << 8)
+            }
+            public UInt32 flags;
+            public UInt32 displaySizeWidth;
+            public UInt32 displaySizeHeight;
+        }
+        private FSRInitParam m_InitParam = new()
+        {
+            flags = 0,
+            displaySizeWidth = 0,
+            displaySizeHeight = 0
+        };
+        private int m_InstanceID;
+
+#if !FSR_ADAPTER
+#if UNITY_EDITOR
+        const String fsrUnityPluginName = "fsrapi_unity_plugind";
+#else
+        const String fsrUnityPluginName = "fsrapi_unity_plugin";
+#endif
+
+        [DllImport(fsrUnityPluginName)]
+        static extern bool FSRQuery(UInt32 fsrVersion);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern UInt32 FSRInit(UInt32 instanceID, FSRInitParam initParam, UInt32 fsrVersion);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern void FSRGetProjectionMatrixJitterOffset(Int32 index, Int32 renderWidth, Int32 displayWidth, [MarshalAs(UnmanagedType.LPArray, SizeConst = 2)] float[] jitterOffset);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern UInt32 FSRGenerateReactiveMask(UInt32 instanceID, GenReactiveParam genReactiveParam);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern UInt32 FSRDispatch(UInt32 instanceID, DispatchParam dispatchParam);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern void FSRDestroy(UInt32 instanceID);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern IntPtr FSRCreateCallbackParam(Int32 eventID);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern IntPtr FSRGetCallback();
+
+        [DllImport(fsrUnityPluginName)]
+        static extern IntPtr FSRGetTextureUpdateCallback();
+#else
+#if UNITY_EDITOR
+        const String fsrapiUnityPluginName = "fsrapi_unity_plugind";
+#else
+        const String fsrapiUnityPluginName = "fsrapi_unity_plugin";
+#endif
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRQuery")]
+        static extern bool FSRAPIQuery(UInt32 fsrVersion);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRInit")]
+        static extern UInt32 FSRAPIInit(UInt32 instanceID, FSRInitParam initParam, UInt32 fsrVersion);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGetProjectionMatrixJitterOffset")]
+        static extern void FSRAPIGetProjectionMatrixJitterOffset(Int32 index, Int32 renderWidth, Int32 displayWidth, [MarshalAs(UnmanagedType.LPArray, SizeConst = 2)] float[] jitterOffset);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGenerateReactiveMask")]
+        static extern UInt32 FSRAPIGenerateReactiveMask(UInt32 instanceID, GenReactiveParam genReactiveParam);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRDispatch")]
+        static extern UInt32 FSRAPIDispatch(UInt32 instanceID, DispatchParam dispatchParam);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRDestroy")]
+        static extern void FSRAPIDestroy(UInt32 instanceID);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRCreateCallbackParam")]
+        static extern IntPtr FSRAPICreateCallbackParam(Int32 eventID);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGetCallback")]
+        static extern IntPtr FSRAPIGetCallback();
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
+        static extern IntPtr FSRAPIGetTextureUpdateCallback();
+
+#if UNITY_EDITOR
+        const String fsr3UnityPluginName = "fsr3_unity_plugind";
+#else
+        const String fsr3UnityPluginName = "fsr3_unity_plugin";
+#endif
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRQuery")]
+        static extern bool FSR3Query(UInt32 fsrVersion);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRInit")]
+        static extern UInt32 FSR3Init(UInt32 instanceID, FSRInitParam initParam, UInt32 fsrVersion);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGetProjectionMatrixJitterOffset")]
+        static extern void FSR3GetProjectionMatrixJitterOffset(Int32 index, Int32 renderWidth, Int32 displayWidth, [MarshalAs(UnmanagedType.LPArray, SizeConst = 2)] float[] jitterOffset);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGenerateReactiveMask")]
+        static extern UInt32 FSR3GenerateReactiveMask(UInt32 instanceID, GenReactiveParam genReactiveParam);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRDispatch")]
+        static extern UInt32 FSR3Dispatch(UInt32 instanceID, DispatchParam dispatchParam);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRDestroy")]
+        static extern void FSR3Destroy(UInt32 instanceID);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRCreateCallbackParam")]
+        static extern IntPtr FSR3CreateCallbackParam(Int32 eventID);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGetCallback")]
+        static extern IntPtr FSR3GetCallback();
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
+        static extern IntPtr FSR3GetTextureUpdateCallback();
+
+#if UNITY_EDITOR
+        const String fsr2UnityPluginName = "fsr2_unity_plugind";
+#else
+        const String fsr2UnityPluginName = "fsr2_unity_plugin";
+#endif
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRQuery")]
+        static extern bool FSR2Query(UInt32 fsrVersion);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRInit")]
+        static extern UInt32 FSR2Init(UInt32 instanceID, FSRInitParam initParam, UInt32 fsrVersion);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGetProjectionMatrixJitterOffset")]
+        static extern void FSR2GetProjectionMatrixJitterOffset(Int32 index, Int32 renderWidth, Int32 displayWidth, [MarshalAs(UnmanagedType.LPArray, SizeConst = 2)] float[] jitterOffset);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGenerateReactiveMask")]
+        static extern UInt32 FSR2GenerateReactiveMask(UInt32 instanceID, GenReactiveParam genReactiveParam);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRDispatch")]
+        static extern UInt32 FSR2Dispatch(UInt32 instanceID, DispatchParam dispatchParam);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRDestroy")]
+        static extern void FSR2Destroy(UInt32 instanceID);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRCreateCallbackParam")]
+        static extern IntPtr FSR2CreateCallbackParam(Int32 eventID);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGetCallback")]
+        static extern IntPtr FSR2GetCallback();
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
+        static extern IntPtr FSR2GetTextureUpdateCallback();
+
+        private enum FSRVersion
+        {
+            INVALID = 0,
+            FSRAPI = 1,
+            FSR3,
+            FSR2,
+            MAX
+        }
+        private FSRVersion m_FSRVersion = FSRVersion.INVALID;
+
+        static FSRVersion GetFSRVersion()
+        {
+            for (UInt32 i = 4; i >= 2; i--)
+            {
+                try
+                {
+                    if (FSRAPIQuery(i))
+                        return FSRVersion.FSRAPI;
+                }
+                catch { }
+                try
+                {
+                    if (FSR3Query(i))
+                        return FSRVersion.FSR3;
+                }
+                catch { }
+                try
+                {
+                    if (FSR2Query(i))
+                        return FSRVersion.FSR2;
+                }
+                catch { }
+            }
+            return FSRVersion.INVALID;
+        }
+
+        bool FSRQuery(UInt32 fsrVersion)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIQuery(fsrVersion);
+                case FSRVersion.FSR3:
+                    return FSR3Query(fsrVersion);
+                case FSRVersion.FSR2:
+                    return FSR2Query(fsrVersion);
+                default:
+                    Debug.LogError("No FSR available");
+                    return false;
+            }
+        }
+
+        UInt32 FSRInit(UInt32 instanceID, FSRInitParam initParam, UInt32 fsrVersion)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIInit(instanceID, initParam, fsrVersion);
+                case FSRVersion.FSR3:
+                    return FSR3Init(instanceID, initParam, fsrVersion);
+                case FSRVersion.FSR2:
+                    return FSR2Init(instanceID, initParam, fsrVersion);
+                default:
+                    Debug.LogError("No FSR available");
+                    return 0;
+            }
+        }
+
+        void FSRGetProjectionMatrixJitterOffset(Int32 index, Int32 renderWidth, Int32 displayWidth, float[] jitterOffset)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    FSRAPIGetProjectionMatrixJitterOffset(index, renderWidth, displayWidth, jitterOffset);
+                    break;
+                case FSRVersion.FSR3:
+                    FSR3GetProjectionMatrixJitterOffset(index, renderWidth, displayWidth, jitterOffset);
+                    break;
+                case FSRVersion.FSR2:
+                    FSR2GetProjectionMatrixJitterOffset(index, renderWidth, displayWidth, jitterOffset);
+                    break;
+                default:
+                    Debug.LogError("No FSR available");
+                    return;
+            }
+        }
+
+        UInt32 FSRGenerateReactiveMask(UInt32 instanceID, GenReactiveParam genReactiveParam)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIGenerateReactiveMask(instanceID, genReactiveParam);
+                case FSRVersion.FSR3:
+                    return FSR3GenerateReactiveMask(instanceID, genReactiveParam);
+                case FSRVersion.FSR2:
+                    return FSR2GenerateReactiveMask(instanceID, genReactiveParam);
+                default:
+                    Debug.LogError("No FSR available");
+                    return 0;
+            }
+        }
+
+        UInt32 FSRDispatch(UInt32 instanceID, DispatchParam dispatchParam)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIDispatch(instanceID, dispatchParam);
+                case FSRVersion.FSR3:
+                    return FSR3Dispatch(instanceID, dispatchParam);
+                case FSRVersion.FSR2:
+                    return FSR2Dispatch(instanceID, dispatchParam);
+                default:
+                    Debug.LogError("No FSR available");
+                    return 0;
+            }
+        }
+
+        void FSRDestroy(UInt32 instanceID)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    FSRAPIDestroy(instanceID);
+                    break;
+                case FSRVersion.FSR3:
+                    FSR3Destroy(instanceID);
+                    break;
+                case FSRVersion.FSR2:
+                    FSR2Destroy(instanceID);
+                    break;
+                default:
+                    Debug.LogError("No FSR available");
+                    return;
+            }
+        }
+
+        IntPtr FSRCreateCallbackParam(Int32 eventID)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPICreateCallbackParam(eventID);
+                case FSRVersion.FSR3:
+                    return FSR3CreateCallbackParam(eventID);
+                case FSRVersion.FSR2:
+                    return FSR2CreateCallbackParam(eventID);
+                default:
+                    Debug.LogError("No FSR available");
+                    return IntPtr.Zero;
+            }
+        }
+
+        IntPtr FSRGetCallback()
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIGetCallback();
+                case FSRVersion.FSR3:
+                    return FSR3GetCallback();
+                case FSRVersion.FSR2:
+                    return FSR2GetCallback();
+                default:
+                    Debug.LogError("No FSR available");
+                    return IntPtr.Zero;
+            }
+        }
+
+        IntPtr FSRGetTextureUpdateCallback()
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIGetTextureUpdateCallback();
+                case FSRVersion.FSR3:
+                    return FSR3GetTextureUpdateCallback();
+                case FSRVersion.FSR2:
+                    return FSR2GetTextureUpdateCallback();
+                default:
+                    Debug.LogError("No FSR available");
+                    return IntPtr.Zero;
+            }
+        }
+#endif
+
+        public FSR(int instanceID = 0)
+        {
+            m_InstanceID = instanceID;
+#if FSR_ADAPTER
+            m_FSRVersion = GetFSRVersion();
+#endif
+        }
+
+        public static bool IsSupported()
+        {
+#if !FSR_ADAPTER
+            for (UInt32 i = 4; i >= 2; i--)
+            {
+                try
+                {
+                    if (FSRQuery(i))
+                        return true;
+                }
+                catch 
+                {
+                    return false;
+                }
+            }
+            return false;
+#else
+            return GetFSRVersion() != FSRVersion.INVALID;
+#endif
+        }
+
+        public bool Query(uint fsrVersion)
+        {
+            return FSRQuery(fsrVersion);
+        }
+
+        public FSRInitParam GetInitParam()
+        {
+            return m_InitParam;
+        }
+
+        public void Initialize(Camera camera, FSRInitParam.FlagBits flags, uint fsrVersion = 0)
+        {
+            m_InitParam.displaySizeWidth = (UInt32)camera.pixelWidth;
+            m_InitParam.displaySizeHeight = (UInt32)camera.pixelHeight;
+            m_InitParam.flags = (UInt32)flags;
+
+            FSRInit((uint)m_InstanceID, m_InitParam, fsrVersion);
+        }
+
+        public void Release(CommandBuffer cmdBuffer = null)
+        {
+            if (cmdBuffer != null)
+            {
+                cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.DESTROY, IntPtr.Zero);
+            }
+            else
+            {
+                FSRDestroy((UInt32)m_InstanceID);
+            }
+        }
+
+        public static void CreateUAVRes(int width, int height, RenderTextureFormat rtFormat, bool isSRGB, ref RenderTexture outTex)
+        {
+            if (outTex != null)
+                RenderTexture.ReleaseTemporary(outTex);
+            outTex = RenderTexture.GetTemporary(new RenderTextureDescriptor(width, height, rtFormat) { sRGB = isSRGB, enableRandomWrite = true });
+            outTex.Create();
+        }
+
+        public void GetProjectionMatrixJitterOffset(int index, int renderWidth, int displayWidth, ref float[] jitterOffset)
+        {
+            FSRGetProjectionMatrixJitterOffset(index, renderWidth, displayWidth, jitterOffset);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct GenReactiveParam
+        {
+            public IntPtr colorOpaqueOnly;
+            public IntPtr colorPreUpscale;
+            public IntPtr outReactive;
+            public UInt32 renderSizeWidth;
+            public UInt32 renderSizeHeight;
+            public float scale;
+            public float cutoffThreshold;
+            public float binaryValue;
+            public UInt32 flags;
+        }
+        public void ExecuteGenReactiveMask(ref FSRGenReactiveParam genReactiveParam, CommandBuffer cmdBuffer)
+        {
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), genReactiveParam.colorOpaqueOnly, (UInt32)((m_InstanceID << 16) + TextureName.FSR_COLOR_OPAQUE_ONLY));
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), genReactiveParam.colorPreUpscale, (UInt32)((m_InstanceID << 16) + TextureName.FSR_COLOR_PRE_UPSCALE));
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), genReactiveParam.outReactive, (UInt32)((m_InstanceID << 16) + TextureName.FSR_REACTIVE));
+
+            // gen reactive mask
+            var param = new GenReactiveParam();
+            param.colorOpaqueOnly = genReactiveParam.colorOpaqueOnly.GetNativeTexturePtr();
+            param.colorPreUpscale = genReactiveParam.colorPreUpscale.GetNativeTexturePtr();
+            param.outReactive = genReactiveParam.outReactive.GetNativeTexturePtr();
+            param.renderSizeWidth = genReactiveParam.renderSizeWidth;
+            param.renderSizeHeight = genReactiveParam.renderSizeHeight;
+            param.scale = genReactiveParam.scale;
+            param.cutoffThreshold = genReactiveParam.cutoffThreshold;
+            param.binaryValue = genReactiveParam.binaryValue;
+            param.flags = genReactiveParam.flags;
+
+            IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.REACTIVEMASK);
+            Marshal.StructureToPtr(param, ptr, false);
+
+            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.REACTIVEMASK, ptr);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DispatchParam
+        {
+            public IntPtr color;
+            public IntPtr depth;
+            public IntPtr motionVectors;
+            public IntPtr exposure;
+            public IntPtr reactive;
+            public IntPtr transparencyAndComposition;
+            public IntPtr output;
+            public float jitterOffsetX;
+            public float jitterOffsetY;
+            public float motionVectorScaleX;
+            public float motionVectorScaleY;
+            public UInt32 renderSizeWidth;
+            public UInt32 renderSizeHeight;
+            [MarshalAs(UnmanagedType.I1)]
+            public bool enableSharpening;
+            public float sharpness;
+            public float frameTimeDelta;
+            public float preExposure;
+            [MarshalAs(UnmanagedType.I1)]
+            public bool reset;
+            public float cameraNear;
+            public float cameraFar;
+            public float cameraFOV;
+            public UInt32 flags;
+        }
+        public void Execute(FSRExecuteParam executeParam, CommandBuffer cmdBuffer)
+        {
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.color, (UInt32)((m_InstanceID << 16) + TextureName.FSR_COLOR));
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.depth, (UInt32)((m_InstanceID << 16) + TextureName.FSR_DEPTH));
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.motionVectors, (UInt32)((m_InstanceID << 16) + TextureName.FSR_MOTION_VECTORS));
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.exposure, (UInt32)((m_InstanceID << 16) + TextureName.FSR_EXPOSURE));
+            //if (executeParam.reactive != null)
+            //{
+            //    cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.reactive, (UInt32)((m_InstanceID << 16) + TextureName.FSR_REACTIVE));
+            //}
+            //if (executeParam.transparencyAndComposition != null)
+            //{
+            //    cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.transparencyAndComposition, (UInt32)((m_InstanceID << 16) + TextureName.FSR_TRANSPARENT_AND_COMPOSITION));
+            //}
+            //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.output, (UInt32)((m_InstanceID << 16) + TextureName.FSR_OUTPUT));
+
+            var param = new DispatchParam();
+            param.color = executeParam.color.GetNativeTexturePtr();
+            param.depth = executeParam.depth.GetNativeTexturePtr();
+            param.motionVectors = executeParam.motionVectors.GetNativeTexturePtr();
+            param.exposure = executeParam.exposure ? executeParam.exposure.GetNativeTexturePtr() : IntPtr.Zero;
+            param.reactive = executeParam.reactive ? executeParam.reactive.GetNativeTexturePtr() : IntPtr.Zero;
+            param.transparencyAndComposition = executeParam.transparencyAndComposition ? executeParam.transparencyAndComposition.GetNativeTexturePtr() : IntPtr.Zero;
+            param.output = executeParam.output.GetNativeTexturePtr();
+            param.jitterOffsetX = executeParam.jitterOffsetX;
+            param.jitterOffsetY = executeParam.jitterOffsetY;
+            param.motionVectorScaleX = executeParam.motionVectorScaleX;
+            param.motionVectorScaleY = executeParam.motionVectorScaleY;
+            param.renderSizeWidth = executeParam.renderSizeWidth;
+            param.renderSizeHeight = executeParam.renderSizeHeight;
+            param.enableSharpening = executeParam.enableSharpening;
+            param.sharpness = executeParam.sharpness;
+            param.frameTimeDelta = executeParam.frameTimeDelta;
+            param.preExposure = executeParam.preExposure;
+            param.reset = executeParam.reset;
+            param.cameraNear = executeParam.cameraNear;
+            param.cameraFar = executeParam.cameraFar;
+            param.cameraFOV = executeParam.cameraFOV;
+            param.flags = executeParam.flags;
+
+            IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.DISPATCH);
+            Marshal.StructureToPtr(param, ptr, false);
+
+            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.DISPATCH, ptr);
+        }
+    }
+}
