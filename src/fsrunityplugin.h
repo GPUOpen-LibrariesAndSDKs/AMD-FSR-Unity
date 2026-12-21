@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -51,10 +52,31 @@ public:
         }
     }
 
+    // The event ID Unity reserved for a pass event (see EventBase), or -1.
+    static int EventID(PassEvent passEvent)
+    {
+        return EventBase >= 0 && passEvent > INVALID && passEvent < MAX ? EventBase + passEvent : -1;
+    }
+
+    // The pass event an event ID Unity reserved stands for, or INVALID. Until scripts ask for one (FSRGetEventID), every
+    // ID is taken as (instance << 16) + pass event, as scripts from before issue them, which can be the same numbers.
+    static PassEvent ReservedPassEvent(int eventID)
+    {
+        if (EventBase < 0 || !EventIDsInUse.load() || eventID <= EventBase || eventID >= EventBase + MAX) {
+            return INVALID;
+        }
+        return static_cast<PassEvent>(eventID - EventBase);
+    }
+
 public:
     static IUnityInterfaces* UnityInterfaces;
     static IUnityGraphics* UnityGraphics;
     static IUnityLog* UnityLog;
+    // The first of the event IDs Unity reserved for this plugin (IUnityGraphics::ReserveEventIDRange), the pass events'
+    // following it in their order; -1 when it reserved none.
+    static int EventBase;
+    // Whether scripts issue events with the reserved event IDs (they asked for one with FSRGetEventID).
+    static std::atomic<bool> EventIDsInUse;
 };
 
 #define FSR_LOG(msg) UNITY_LOG(FSRUnityPlugin::UnityLog, msg);

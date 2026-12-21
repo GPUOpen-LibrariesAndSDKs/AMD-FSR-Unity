@@ -19,8 +19,32 @@ bool DeviceDX12::InternalInit()
             m_pD3D12Fence = m_pUnityGraphicsD3D12->GetFrameFence();
             FSR_LOG("AMD FSR: Unity has no IUnityGraphicsD3D12v8, so FSR is recorded in a command list of its own");
         }
+        ConfigureEvents();
     }
     return m_pD3D12Device != nullptr;
+}
+
+// FSR's dispatch and reactive mask go in the command list Unity is recording (see GetNativeCommandList), so their events
+// don't need the graphics queue: for an event that does (kUnityD3D12GraphicsQueueAccess_Allow), Unity keeps its worker
+// threads off the queue, waiting for them first, and gives no access to that command list. FSR sets descriptor heaps, a
+// root signature and pipeline states of its own, which Unity sets again after the event, and needs no render texture
+// bound. Only the event IDs Unity reserved for this plugin are configured (see FSRGetEventID): the ones scripts issued
+// before carry the instance in their upper bits, and could be another plugin's.
+void DeviceDX12::ConfigureEvents()
+{
+    if (m_pUnityGraphicsD3D12v8 == nullptr) {
+        return;
+    }
+    UnityD3D12PluginEventConfig config = {};
+    config.graphicsQueueAccess = kUnityD3D12GraphicsQueueAccess_DontCare;
+    config.flags = kUnityD3D12EventConfigFlag_ModifiesCommandBuffersState;
+    config.ensureActiveRenderTextureIsBound = false;
+    for (FSRUnityPlugin::PassEvent passEvent : {FSRUnityPlugin::PassEvent::DISPATCH, FSRUnityPlugin::PassEvent::REACTIVEMASK}) {
+        int eventID = FSRUnityPlugin::EventID(passEvent);
+        if (eventID >= 0) {
+            m_pUnityGraphicsD3D12v8->ConfigureEvent(eventID, &config);
+        }
+    }
 }
 
 void DeviceDX12::InternalDestroy()

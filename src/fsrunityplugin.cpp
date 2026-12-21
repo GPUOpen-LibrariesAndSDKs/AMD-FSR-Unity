@@ -22,6 +22,22 @@
 IUnityInterfaces* FSRUnityPlugin::UnityInterfaces = nullptr;
 IUnityGraphics* FSRUnityPlugin::UnityGraphics = nullptr;
 IUnityLog* FSRUnityPlugin::UnityLog = nullptr;
+int FSRUnityPlugin::EventBase = -1;
+std::atomic<bool> FSRUnityPlugin::EventIDsInUse{false};
+
+// The data of an event issued with an event ID Unity reserved (FSRGetEventID), made by FSRCreateEventData: the pass's
+// parameters first, which scripts write as before, then the instance they're for, which such an event ID doesn't carry.
+template <typename Param>
+struct EventData
+{
+    Param param;
+    uint32_t instanceID;
+};
+
+// The parameters of DESTROY, which takes none.
+struct NoParam
+{
+};
 
 void UNITY_INTERFACE_API OnGraphicsDeviceEvent(UnityGfxDeviceEventType eventType)
 {
@@ -62,6 +78,9 @@ extern "C" {
         FSRUnityPlugin::UnityInterfaces = unityInterfaces;
         FSRUnityPlugin::UnityLog = unityInterfaces->Get<IUnityLog>();
         FSRUnityPlugin::UnityGraphics = unityInterfaces->Get<IUnityGraphics>();
+        // Event IDs of this plugin's own, which no other plugin issues or configures (see FSRGetEventID), reserved before
+        // the device is set up, which configures them.
+        FSRUnityPlugin::EventBase = FSRUnityPlugin::UnityGraphics->ReserveEventIDRange(FSRUnityPlugin::PassEvent::MAX);
         FSRUnityPlugin::UnityGraphics->RegisterDeviceEventCallback(&OnGraphicsDeviceEvent);
         OnGraphicsDeviceEvent(kUnityGfxDeviceEventInitialize);
     }
@@ -115,6 +134,37 @@ extern "C" {
         return 1;
     }
 
+    // The event ID to issue a pass event with in place of (instance << 16) + pass event: one Unity reserved for this
+    // plugin, which the plugin configures as the pass needs (on DirectX 12, recorded in the command list Unity is
+    // recording, with no wait for Unity's worker threads). The event's data, from FSRCreateEventData, carries the
+    // instance. -1 when Unity reserved none.
+    UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API FSRGetEventID(int passEvent)
+    {
+        int eventID = FSRUnityPlugin::EventID(static_cast<FSRUnityPlugin::PassEvent>(passEvent));
+        if (eventID >= 0) {
+            FSRUnityPlugin::EventIDsInUse = true;
+        }
+        return eventID;
+    }
+
+    // The data to issue an event from FSRGetEventID with: room for the pass's parameters at its start, which scripts
+    // write as they write the ones from FSRCreateCallbackParam, and the instance after them.
+    UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API FSRCreateEventData(int eventID, uint32_t instanceID)
+    {
+        switch (FSRUnityPlugin::ReservedPassEvent(eventID)) {
+        case FSRUnityPlugin::PassEvent::INITIALIZE:
+            return new EventData<InitParam>{{}, instanceID};
+        case FSRUnityPlugin::PassEvent::DISPATCH:
+            return new EventData<DispatchParam>{{}, instanceID};
+        case FSRUnityPlugin::PassEvent::REACTIVEMASK:
+            return new EventData<GenReactiveParam>{{}, instanceID};
+        case FSRUnityPlugin::PassEvent::DESTROY:
+            return new EventData<NoParam>{{}, instanceID};
+        default:
+            return nullptr;
+        }
+    }
+
     UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API FSRCreateCallbackParam(int eventID)
     {
         switch (static_cast<FSRUnityPlugin::PassEvent>(eventID)) {
@@ -132,6 +182,47 @@ extern "C" {
 
     UNITY_INTERFACE_EXPORT void UNITY_INTERFACE_API FSRCallback(int eventID, void* data)
     {
+        // An event ID from FSRGetEventID stands for the pass event alone: the instance comes with the data.
+        FSRUnityPlugin::PassEvent reservedEvent = FSRUnityPlugin::ReservedPassEvent(eventID);
+        if (reservedEvent != FSRUnityPlugin::PassEvent::INVALID) {
+            if (data == nullptr) {
+                FSR_ERROR("FSR Callback data is nullptr");
+                return;
+            }
+            switch (reservedEvent) {
+            case FSRUnityPlugin::PassEvent::INITIALIZE:
+            {
+                auto* eventData = static_cast<EventData<InitParam>*>(data);
+                FSRInit(eventData->instanceID, &eventData->param);
+                delete eventData;
+                break;
+            }
+            case FSRUnityPlugin::PassEvent::DISPATCH:
+            {
+                auto* eventData = static_cast<EventData<DispatchParam>*>(data);
+                FSRDispatch(eventData->instanceID, &eventData->param);
+                delete eventData;
+                break;
+            }
+            case FSRUnityPlugin::PassEvent::REACTIVEMASK:
+            {
+                auto* eventData = static_cast<EventData<GenReactiveParam>*>(data);
+                FSRGenerateReactiveMask(eventData->instanceID, &eventData->param);
+                delete eventData;
+                break;
+            }
+            case FSRUnityPlugin::PassEvent::DESTROY:
+            {
+                auto* eventData = static_cast<EventData<NoParam>*>(data);
+                FSRDestroy(eventData->instanceID);
+                delete eventData;
+                break;
+            }
+            default:
+                break;
+            }
+            return;
+        }
         uint32_t instanceID = static_cast<uint32_t>(eventID) >> 16;
         eventID &= 65535;
         if (data != nullptr || static_cast<FSRUnityPlugin::PassEvent>(eventID) == FSRUnityPlugin::PassEvent::DESTROY) {

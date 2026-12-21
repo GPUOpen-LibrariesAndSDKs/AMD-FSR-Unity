@@ -31,6 +31,7 @@ private:
     virtual bool InternalInit() override;
     virtual void InternalDestroy() override;
     void RequestState(ID3D12Resource* resource, D3D12_RESOURCE_STATES state);
+    void ConfigureEvents();
 
 private:
     IUnityGraphicsD3D12v7* m_pUnityGraphicsD3D12 = nullptr;

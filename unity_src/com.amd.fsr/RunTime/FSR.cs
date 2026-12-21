@@ -151,6 +151,13 @@ namespace AMD
         // Exported by plugins that take textures as render buffers (see TakesRenderBuffers).
         [DllImport(fsrUnityPluginName)]
         static extern UInt32 FSRTakesRenderBuffers();
+
+        // Exported by plugins that have Unity reserve their event IDs (see EventID).
+        [DllImport(fsrUnityPluginName)]
+        static extern Int32 FSRGetEventID(Int32 passEvent);
+
+        [DllImport(fsrUnityPluginName)]
+        static extern IntPtr FSRCreateEventData(Int32 eventID, UInt32 instanceID);
 #else
 #if UNITY_EDITOR
         const String fsrapiUnityPluginName = "fsrapi_unity_plugind";
@@ -188,6 +195,12 @@ namespace AMD
         [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
         static extern UInt32 FSRAPITakesRenderBuffers();
 
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGetEventID")]
+        static extern Int32 FSRAPIGetEventID(Int32 passEvent);
+
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRCreateEventData")]
+        static extern IntPtr FSRAPICreateEventData(Int32 eventID, UInt32 instanceID);
+
 #if UNITY_EDITOR
         const String fsr3UnityPluginName = "fsr3_unity_plugind";
 #else
@@ -224,6 +237,12 @@ namespace AMD
         [DllImport(fsr3UnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
         static extern UInt32 FSR3TakesRenderBuffers();
 
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGetEventID")]
+        static extern Int32 FSR3GetEventID(Int32 passEvent);
+
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRCreateEventData")]
+        static extern IntPtr FSR3CreateEventData(Int32 eventID, UInt32 instanceID);
+
 #if UNITY_EDITOR
         const String fsr2UnityPluginName = "fsr2_unity_plugind";
 #else
@@ -259,6 +278,12 @@ namespace AMD
 
         [DllImport(fsr2UnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
         static extern UInt32 FSR2TakesRenderBuffers();
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGetEventID")]
+        static extern Int32 FSR2GetEventID(Int32 passEvent);
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRCreateEventData")]
+        static extern IntPtr FSR2CreateEventData(Int32 eventID, UInt32 instanceID);
 
         private enum FSRVersion
         {
@@ -460,6 +485,37 @@ namespace AMD
                     return 0;
             }
         }
+
+        Int32 FSRGetEventID(Int32 passEvent)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPIGetEventID(passEvent);
+                case FSRVersion.FSR3:
+                    return FSR3GetEventID(passEvent);
+                case FSRVersion.FSR2:
+                    return FSR2GetEventID(passEvent);
+                default:
+                    return -1;
+            }
+        }
+
+        IntPtr FSRCreateEventData(Int32 eventID, UInt32 instanceID)
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPICreateEventData(eventID, instanceID);
+                case FSRVersion.FSR3:
+                    return FSR3CreateEventData(eventID, instanceID);
+                case FSRVersion.FSR2:
+                    return FSR2CreateEventData(eventID, instanceID);
+                default:
+                    Debug.LogError("No FSR available");
+                    return IntPtr.Zero;
+            }
+        }
 #endif
 
         public FSR(int instanceID = 0)
@@ -525,7 +581,8 @@ namespace AMD
         {
             if (cmdBuffer != null)
             {
-                cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.DESTROY, IntPtr.Zero);
+                IntPtr data = CreateEventData(PassEvent.DESTROY, out int eventID);
+                cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), eventID, data);
             }
             else
             {
@@ -580,10 +637,10 @@ namespace AMD
             param.binaryValue = genReactiveParam.binaryValue;
             param.flags = genReactiveParam.flags | renderBufferFlags;
 
-            IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.REACTIVEMASK);
+            IntPtr ptr = CreateEventData(PassEvent.REACTIVEMASK, out int eventID);
             Marshal.StructureToPtr(param, ptr, false);
 
-            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.REACTIVEMASK, ptr);
+            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), eventID, ptr);
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -657,10 +714,46 @@ namespace AMD
             param.cameraFOV = executeParam.cameraFOV;
             param.flags = executeParam.flags | renderBufferFlags;
 
-            IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.DISPATCH);
+            IntPtr ptr = CreateEventData(PassEvent.DISPATCH, out int eventID);
             Marshal.StructureToPtr(param, ptr, false);
 
-            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.DISPATCH, ptr);
+            cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), eventID, ptr);
+        }
+
+        private int[] m_EventIDs;
+
+        // The event ID to issue a pass event with: one Unity reserved for the plugin, which the plugin configures as the
+        // pass needs (on DirectX 12, recorded in the command list Unity is recording, with no wait for Unity's worker
+        // threads), or -1 with a plugin that has none (builds from before FSRGetEventID).
+        private int EventID(PassEvent passEvent)
+        {
+            if (m_EventIDs == null)
+            {
+                m_EventIDs = new int[(int)PassEvent.MAX];
+                try
+                {
+                    for (int i = 0; i < m_EventIDs.Length; i++)
+                        m_EventIDs[i] = FSRGetEventID(i);
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    for (int i = 0; i < m_EventIDs.Length; i++)
+                        m_EventIDs[i] = -1;
+                }
+            }
+            return m_EventIDs[(int)passEvent];
+        }
+
+        // The data to issue a pass event with, which the plugin frees once it has run the pass, and the event ID to issue
+        // it with: with an event ID from EventID the data carries the instance, else the event ID does, as
+        // (instance << 16) + pass event.
+        private IntPtr CreateEventData(PassEvent passEvent, out int eventID)
+        {
+            eventID = EventID(passEvent);
+            if (eventID >= 0)
+                return FSRCreateEventData(eventID, (UInt32)m_InstanceID);
+            eventID = (m_InstanceID << 16) + (int)passEvent;
+            return passEvent == PassEvent.DESTROY ? IntPtr.Zero : FSRCreateCallbackParam((int)passEvent);
         }
 
         // In the top byte of the dispatch flags, which FSR's own flags leave free, a bit for each texture field passed as
