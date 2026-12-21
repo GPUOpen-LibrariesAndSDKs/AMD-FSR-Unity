@@ -36,3 +36,4 @@ build/
 
 !unity_src/com.amd.fsr/RunTime/Bin
 !external/**
+/.vs
