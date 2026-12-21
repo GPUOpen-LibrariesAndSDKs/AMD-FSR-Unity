@@ -54,7 +54,16 @@ void DeviceVK::InternalDestroy()
     m_pUnityGraphicsVulkan = nullptr;
 }
 
-void* DeviceVK::GetNativeResource(void* resource, void* desc, NativeResourceState state, bool isBuffer)
+// A Unity render buffer is accessed through AccessRenderBufferTexture, and a native texture through AccessTexture.
+bool DeviceVK::AccessTexture(void* resource, bool isRenderBuffer, VkImageLayout layout, VkPipelineStageFlags stages, VkAccessFlags access, UnityVulkanResourceAccessMode accessMode, UnityVulkanImage* outImage)
+{
+    if (isRenderBuffer) {
+        return m_pUnityGraphicsVulkan->AccessRenderBufferTexture(static_cast<UnityRenderBuffer>(resource), UnityVulkanWholeImage, layout, stages, access, accessMode, outImage);
+    }
+    return m_pUnityGraphicsVulkan->AccessTexture(resource, UnityVulkanWholeImage, layout, stages, access, accessMode, outImage);
+}
+
+void* DeviceVK::GetNativeResource(void* resource, void* desc, NativeResourceState state, bool isBuffer, bool isRenderBuffer)
 {
     if (resource) {
         if (isBuffer) {
@@ -76,9 +85,9 @@ void* DeviceVK::GetNativeResource(void* resource, void* desc, NativeResourceStat
             UnityVulkanImage vulkanImage = {};
             if (m_pUnityGraphicsVulkan != nullptr) {
                 UnityVulkanImage observedImage = {};
-                bool success = m_pUnityGraphicsVulkan->AccessTexture(
+                bool success = AccessTexture(
                     resource,
-                    UnityVulkanWholeImage,
+                    isRenderBuffer,
                     VK_IMAGE_LAYOUT_UNDEFINED,
                     0,
                     0,
@@ -97,9 +106,9 @@ void* DeviceVK::GetNativeResource(void* resource, void* desc, NativeResourceStat
                 }
                 if (imageAspect != 0) {
                     const VkImageLayout imageLayout = static_cast<VkImageLayout>(state.layout);
-                    success = m_pUnityGraphicsVulkan->AccessTexture(
+                    success = AccessTexture(
                         resource,
-                        UnityVulkanWholeImage,
+                        isRenderBuffer,
                         imageLayout,
                         static_cast<VkPipelineStageFlags>(state.stage),
                         static_cast<VkAccessFlags>(state.access),

@@ -19,7 +19,7 @@ private:
 public:
     virtual UnityGfxRenderer GetDeviceType() override { return kUnityGfxRendererVulkan; }
     virtual void* GetGraphicsInterfaces() override { return m_pUnityGraphicsVulkan; }
-    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false) override;
+    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false, bool isRenderBuffer = false) override;
     virtual void* GetNativeResourceByID(UnityTextureID textureID, void* desc = nullptr, NativeResourceState state = {}) override;
     virtual void* GetNativeDevice() override { return m_VkDevice; }
     virtual void* GetNativeCommandList() override;
@@ -30,6 +30,7 @@ public:
 private:
     virtual bool InternalInit() override;
     virtual void InternalDestroy() override;
+    bool AccessTexture(void* resource, bool isRenderBuffer, VkImageLayout layout, VkPipelineStageFlags stages, VkAccessFlags access, UnityVulkanResourceAccessMode accessMode, UnityVulkanImage* outImage);
 
     static void UNITY_INTERFACE_API QueueSubmitCallback(int eventID, void* userData);
 

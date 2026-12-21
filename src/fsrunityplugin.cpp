@@ -109,6 +109,12 @@ extern "C" {
         FSR_VERSION::GetInstance(instanceID).Destroy();
     }
 
+    // Tells scripts that this plugin takes textures as Unity render buffers (see FSRUnityPlugin::RenderBufferFlags).
+    UNITY_INTERFACE_EXPORT uint32_t UNITY_INTERFACE_API FSRTakesRenderBuffers()
+    {
+        return 1;
+    }
+
     UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API FSRCreateCallbackParam(int eventID)
     {
         switch (static_cast<FSRUnityPlugin::PassEvent>(eventID)) {

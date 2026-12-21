@@ -8,8 +8,8 @@ This plugin is used to integrate AMD FSR™ Upscaling into Unity®. It currently
   * [AMD FSR 3](https://gpuopen.com/fidelityfx-super-resolution-3/)
   * [AMD FSR Upscaling "Redstone" (AMD FSR 4)](https://gpuopen.com/amd-fsr-upscaling/)
 * Render Pipeline
-  * Unity HDRP@14.0.12
-  * Unity URP@14.0.12
+  * Unity HDRP@17.6.0
+  * Unity URP@17.6.0
 * Graphics API
   * DirectX® 12
   * Vulkan®
@@ -23,14 +23,14 @@ Trained on high-quality game data using AMD Instinct™ GPUs, AMD FSR Upscaling 
 
 * `src` - FSR Upscaling plugin source code
 * `unity_src\com.amd.fsr` - FSR main C# package for Unity
-* `unity_src\com.unity.render-pipelines.high-definition@14.0.12` - Modified Unity HDRP@14.0.12 package for Unity 2022 LTS
-* `unity_src\com.unity.render-pipelines.universal@14.0.12` - Modified Unity URP@14.0.12 package for Unity 2022 LTS
+* `unity_src\com.unity.render-pipelines.high-definition@17.6.0` - Modified Unity HDRP@17.6.0 package for Unity 6.6
+* `unity_src\com.unity.render-pipelines.universal@17.6.0` - Modified Unity URP@17.6.0 package for Unity 6.6
 
 ## Prerequisites
 
 Before building and integrating the AMD FSR Upscaling plugin, ensure you have the following software developer tools installed:
 * [CMake 3.15 or later](https://cmake.org/download/)
-* [Visual Studio® 2019 or 2022](https://visualstudio.microsoft.com/downloads/) (with the C++ development workload)
+* [Visual Studio® 2019, 2022 or 2026](https://visualstudio.microsoft.com/downloads/) (with the C++ development workload)
 * [Vulkan SDK](https://vulkan.lunarg.com/)
 
 ## Quick Integration
@@ -49,25 +49,24 @@ For supported AMD Radeon™ RX 9000, RX 7000, and RX 6000 Series discrete GPUs, 
 
 ### HDRP
 
-* Move the `Library\PackageCache\com.unity.render-pipelines.high-definition@14.0.12` folder to the `Packages` folder in the project directory.
-* Replace the `com.unity.render-pipelines.high-definition@14.0.12` with the `unity_src\com.unity.render-pipelines.high-definition@14.0.12`.
-* Enable Dynamic resolution in Project Settings - Quality - HDRP.
+* Enable the built-in **AMD** package in the Package Manager (**Built-in** > **AMD**). The integration runs through HDRP's FSR 2 code, which Unity only compiles with it.
+* Move the `Library\PackageCache\com.unity.render-pipelines.high-definition@<hash>` folder to the `Packages` folder in the project directory. Unity 6 names the folder with a hash rather than the version.
+* Copy the contents of `unity_src\com.unity.render-pipelines.high-definition@17.6.0` into that folder, replacing the files already there. The package here has no `.meta` files, so the folder keeps its own.
+* Enable Dynamic resolution in Project Settings - Quality - HDRP, and add **AMD FSR** to **Advanced Upscalers by Priority**. Its **AMD FSR Mode** and **AMD FSR Sharpness** set the quality mode and sharpening. HDRP doesn't use `FSR Pass Control`.
 
 	<img alt="Dynamic resolution" src="docs/dynamic-resolution.png" width="450px">
-* Enable FSR in camera settings.
+* Enable FSR in camera settings (**Allow AMD FSR**). **Use AMD FSR Custom Quality** and **Use AMD FSR Custom Attributes** set the quality mode and sharpening for that camera instead.
 
 	<img alt="Allow FSR" src="docs/allow-fsr.png" width="450px">
-* Add an `FSR Pass Control` component to the camera for more detailed FSR settings.
-
-	<img alt="FSR Pass Control" src="docs/fsr-pass-control.png" width="450px">
+* Besides HDRP's quality modes, a quality of 4, set from a script, gives FSR's native anti-aliasing at full resolution.
 
 ### URP
 
 * Make sure the appropriate graphics API is set up in the Project Settings.
 
 	<img alt="Graphics API" src="docs/graphics-api.png" width="450px">
-* Move the `Library\PackageCache\com.unity.render-pipelines.universal@14.0.12` folder to the `Packages` folder in the project directory.
-* Replace the `com.unity.render-pipelines.universal@14.0.12` with the `unity_src\com.unity.render-pipelines.universal@14.0.12`.
+* Move the `Library\PackageCache\com.unity.render-pipelines.universal@<hash>` folder to the `Packages` folder in the project directory. Unity 6 names the folder with a hash rather than the version.
+* Copy the contents of `unity_src\com.unity.render-pipelines.universal@17.6.0` into that folder, replacing the files already there. The package here has no `.meta` files, so the folder keeps its own.
 * Add `FSR Feature` into your URP renderer data.
 
 	<img alt="FSR Feature" src="docs/fsr-feature.png" width="450px">
@@ -77,6 +76,7 @@ For supported AMD Radeon™ RX 9000, RX 7000, and RX 6000 Series discrete GPUs, 
 * Add `FSR Pass Control` to a `GameObject` that has a camera whose output you want to upscale using FSR.
 
 	<img alt="FSR Pass Control" src="docs/fsr-pass-control.png" width="450px">
+* FSR runs before post-processing, where URP runs its own temporal upscaler (STP), so post-processing works on the upscaled image. As with URP's own TAA, it runs on game cameras without XR, camera stacking or hardware dynamic resolution.
 
 ## Manually Build the FSR Upscaling Plugin
 

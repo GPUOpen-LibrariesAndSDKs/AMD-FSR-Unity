@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Experimental.Rendering;
 
 namespace AMD
 {
@@ -146,6 +147,10 @@ namespace AMD
 
         [DllImport(fsrUnityPluginName)]
         static extern IntPtr FSRGetTextureUpdateCallback();
+
+        // Exported by plugins that take textures as render buffers (see TakesRenderBuffers).
+        [DllImport(fsrUnityPluginName)]
+        static extern UInt32 FSRTakesRenderBuffers();
 #else
 #if UNITY_EDITOR
         const String fsrapiUnityPluginName = "fsrapi_unity_plugind";
@@ -180,6 +185,9 @@ namespace AMD
         [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
         static extern IntPtr FSRAPIGetTextureUpdateCallback();
 
+        [DllImport(fsrapiUnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
+        static extern UInt32 FSRAPITakesRenderBuffers();
+
 #if UNITY_EDITOR
         const String fsr3UnityPluginName = "fsr3_unity_plugind";
 #else
@@ -213,6 +221,9 @@ namespace AMD
         [DllImport(fsr3UnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
         static extern IntPtr FSR3GetTextureUpdateCallback();
 
+        [DllImport(fsr3UnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
+        static extern UInt32 FSR3TakesRenderBuffers();
+
 #if UNITY_EDITOR
         const String fsr2UnityPluginName = "fsr2_unity_plugind";
 #else
@@ -245,6 +256,9 @@ namespace AMD
 
         [DllImport(fsr2UnityPluginName, EntryPoint = "FSRGetTextureUpdateCallback")]
         static extern IntPtr FSR2GetTextureUpdateCallback();
+
+        [DllImport(fsr2UnityPluginName, EntryPoint = "FSRTakesRenderBuffers")]
+        static extern UInt32 FSR2TakesRenderBuffers();
 
         private enum FSRVersion
         {
@@ -431,6 +445,21 @@ namespace AMD
                     return IntPtr.Zero;
             }
         }
+
+        UInt32 FSRTakesRenderBuffers()
+        {
+            switch (m_FSRVersion)
+            {
+                case FSRVersion.FSRAPI:
+                    return FSRAPITakesRenderBuffers();
+                case FSRVersion.FSR3:
+                    return FSR3TakesRenderBuffers();
+                case FSRVersion.FSR2:
+                    return FSR2TakesRenderBuffers();
+                default:
+                    return 0;
+            }
+        }
 #endif
 
         public FSR(int instanceID = 0)
@@ -476,6 +505,17 @@ namespace AMD
         {
             m_InitParam.displaySizeWidth = (UInt32)camera.pixelWidth;
             m_InitParam.displaySizeHeight = (UInt32)camera.pixelHeight;
+            m_InitParam.flags = (UInt32)flags;
+
+            FSRInit((uint)m_InstanceID, m_InitParam, fsrVersion);
+        }
+
+        // The size to upscale to given outright, for when it isn't the camera's pixel size (as with HDRP's output for a
+        // camera's view).
+        public void Initialize(uint displayWidth, uint displayHeight, FSRInitParam.FlagBits flags, uint fsrVersion = 0)
+        {
+            m_InitParam.displaySizeWidth = displayWidth;
+            m_InitParam.displaySizeHeight = displayHeight;
             m_InitParam.flags = (UInt32)flags;
 
             FSRInit((uint)m_InstanceID, m_InitParam, fsrVersion);
@@ -527,15 +567,18 @@ namespace AMD
 
             // gen reactive mask
             var param = new GenReactiveParam();
-            param.colorOpaqueOnly = genReactiveParam.colorOpaqueOnly.GetNativeTexturePtr();
-            param.colorPreUpscale = genReactiveParam.colorPreUpscale.GetNativeTexturePtr();
-            param.outReactive = genReactiveParam.outReactive.GetNativeTexturePtr();
+            // Render textures go as render buffers when the plugin takes them (see NativePointer).
+            bool renderBuffers = TakesRenderBuffers();
+            UInt32 renderBufferFlags = 0;
+            param.colorOpaqueOnly = NativePointer(genReactiveParam.colorOpaqueOnly, renderBuffers, RenderBufferColorOpaqueOnly, ref renderBufferFlags);
+            param.colorPreUpscale = NativePointer(genReactiveParam.colorPreUpscale, renderBuffers, RenderBufferColorPreUpscale, ref renderBufferFlags);
+            param.outReactive = NativePointer(genReactiveParam.outReactive, renderBuffers, RenderBufferOutReactive, ref renderBufferFlags);
             param.renderSizeWidth = genReactiveParam.renderSizeWidth;
             param.renderSizeHeight = genReactiveParam.renderSizeHeight;
             param.scale = genReactiveParam.scale;
             param.cutoffThreshold = genReactiveParam.cutoffThreshold;
             param.binaryValue = genReactiveParam.binaryValue;
-            param.flags = genReactiveParam.flags;
+            param.flags = genReactiveParam.flags | renderBufferFlags;
 
             IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.REACTIVEMASK);
             Marshal.StructureToPtr(param, ptr, false);
@@ -588,13 +631,16 @@ namespace AMD
             //cmdBuffer.IssuePluginCustomTextureUpdateV2(FSRGetTextureUpdateCallback(), executeParam.output, (UInt32)((m_InstanceID << 16) + TextureName.FSR_OUTPUT));
 
             var param = new DispatchParam();
-            param.color = executeParam.color.GetNativeTexturePtr();
-            param.depth = executeParam.depth.GetNativeTexturePtr();
-            param.motionVectors = executeParam.motionVectors.GetNativeTexturePtr();
-            param.exposure = executeParam.exposure ? executeParam.exposure.GetNativeTexturePtr() : IntPtr.Zero;
-            param.reactive = executeParam.reactive ? executeParam.reactive.GetNativeTexturePtr() : IntPtr.Zero;
-            param.transparencyAndComposition = executeParam.transparencyAndComposition ? executeParam.transparencyAndComposition.GetNativeTexturePtr() : IntPtr.Zero;
-            param.output = executeParam.output.GetNativeTexturePtr();
+            // Render textures go as render buffers when the plugin takes them (see NativePointer).
+            bool renderBuffers = TakesRenderBuffers();
+            UInt32 renderBufferFlags = 0;
+            param.color = NativePointer(executeParam.color, renderBuffers, RenderBufferColor, ref renderBufferFlags);
+            param.depth = NativePointer(executeParam.depth, renderBuffers, RenderBufferDepth, ref renderBufferFlags);
+            param.motionVectors = NativePointer(executeParam.motionVectors, renderBuffers, RenderBufferMotionVectors, ref renderBufferFlags);
+            param.exposure = NativePointer(executeParam.exposure, renderBuffers, RenderBufferExposure, ref renderBufferFlags);
+            param.reactive = NativePointer(executeParam.reactive, renderBuffers, RenderBufferReactive, ref renderBufferFlags);
+            param.transparencyAndComposition = NativePointer(executeParam.transparencyAndComposition, renderBuffers, RenderBufferTransparencyAndComposition, ref renderBufferFlags);
+            param.output = NativePointer(executeParam.output, renderBuffers, RenderBufferOutput, ref renderBufferFlags);
             param.jitterOffsetX = executeParam.jitterOffsetX;
             param.jitterOffsetY = executeParam.jitterOffsetY;
             param.motionVectorScaleX = executeParam.motionVectorScaleX;
@@ -609,12 +655,77 @@ namespace AMD
             param.cameraNear = executeParam.cameraNear;
             param.cameraFar = executeParam.cameraFar;
             param.cameraFOV = executeParam.cameraFOV;
-            param.flags = executeParam.flags;
+            param.flags = executeParam.flags | renderBufferFlags;
 
             IntPtr ptr = FSRCreateCallbackParam((int)PassEvent.DISPATCH);
             Marshal.StructureToPtr(param, ptr, false);
 
             cmdBuffer.IssuePluginEventAndData(FSRGetCallback(), (m_InstanceID << 16) + (int)PassEvent.DISPATCH, ptr);
+        }
+
+        // In the top byte of the dispatch flags, which FSR's own flags leave free, a bit for each texture field passed as
+        // a render buffer, in the order the parameter struct lists them (the plugin's FSRUnityPlugin::RenderBufferFlags).
+        private const UInt32 RenderBufferColor = 1u << 24;
+        private const UInt32 RenderBufferDepth = 1u << 25;
+        private const UInt32 RenderBufferMotionVectors = 1u << 26;
+        private const UInt32 RenderBufferExposure = 1u << 27;
+        private const UInt32 RenderBufferReactive = 1u << 28;
+        private const UInt32 RenderBufferTransparencyAndComposition = 1u << 29;
+        private const UInt32 RenderBufferOutput = 1u << 30;
+        private const UInt32 RenderBufferColorOpaqueOnly = 1u << 24;
+        private const UInt32 RenderBufferColorPreUpscale = 1u << 25;
+        private const UInt32 RenderBufferOutReactive = 1u << 26;
+
+        private bool? m_TakesRenderBuffers;
+
+        // Whether textures can go to the plugin as render buffers: on DirectX 11, DirectX 12 and Vulkan, with a plugin
+        // that exports FSRTakesRenderBuffers (builds from before it don't, and keep to native textures).
+        private bool TakesRenderBuffers()
+        {
+            if (!m_TakesRenderBuffers.HasValue)
+            {
+                switch (SystemInfo.graphicsDeviceType)
+                {
+                    case GraphicsDeviceType.Direct3D11:
+                    case GraphicsDeviceType.Direct3D12:
+                    case GraphicsDeviceType.Vulkan:
+                        try
+                        {
+                            m_TakesRenderBuffers = FSRTakesRenderBuffers() != 0;
+                        }
+                        catch (EntryPointNotFoundException)
+                        {
+                            m_TakesRenderBuffers = false;
+                        }
+                        break;
+                    default:
+                        m_TakesRenderBuffers = false;
+                        break;
+                }
+            }
+            return m_TakesRenderBuffers.Value;
+        }
+
+        // A render texture's buffer (its depth buffer for a depth texture), which the plugin turns into the texture on the
+        // render thread, or else the texture's native pointer (also for a render texture that isn't created yet, is
+        // multisampled, whose buffer is the multisampled surface rather than the resolved texture, or has no buffer).
+        // GetNativeTexturePtr synchronises with the render thread when rendering is multithreaded, which is slow to do for
+        // every texture of every dispatch.
+        private static IntPtr NativePointer(Texture texture, bool renderBuffers, UInt32 renderBufferBit, ref UInt32 flags)
+        {
+            if (texture == null)
+                return IntPtr.Zero;
+            if (renderBuffers && texture is RenderTexture renderTexture && renderTexture.IsCreated() && renderTexture.antiAliasing <= 1)
+            {
+                RenderBuffer buffer = renderTexture.graphicsFormat == GraphicsFormat.None ? renderTexture.depthBuffer : renderTexture.colorBuffer;
+                IntPtr pointer = buffer.GetNativeRenderBufferPtr();
+                if (pointer != IntPtr.Zero)
+                {
+                    flags |= renderBufferBit;
+                    return pointer;
+                }
+            }
+            return texture.GetNativeTexturePtr();
         }
     }
 }

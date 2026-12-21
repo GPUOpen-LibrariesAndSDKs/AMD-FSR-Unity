@@ -15,7 +15,7 @@ private:
 public:
     virtual UnityGfxRenderer GetDeviceType() override { return kUnityGfxRendererD3D11; }
     virtual void* GetGraphicsInterfaces() override { return m_pUnityGraphicsD3D11; }
-    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false) override;
+    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false, bool isRenderBuffer = false) override;
     virtual void* GetNativeResourceByID(UnityTextureID textureID, void* desc = nullptr, NativeResourceState state = {}) override;
     virtual void* GetNativeDevice() override { return m_pD3D11Device; }
     virtual void* GetNativeCommandList() override { return m_pD3D11DeviceContext; }
