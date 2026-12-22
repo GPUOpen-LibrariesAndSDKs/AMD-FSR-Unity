@@ -38,7 +38,7 @@
 #endif
 
 
-static FfxApiResource ffxApiGetResource(void* resource, uint32_t state = FFX_API_RESOURCE_STATE_COMPUTE_READ, uint32_t additionalUsages = 0, bool isBuffer = false);
+static FfxApiResource ffxApiGetResource(void* resource, uint32_t state = FFX_API_RESOURCE_STATE_COMPUTE_READ, uint32_t additionalUsages = 0, bool isBuffer = false, bool isRenderBuffer = false);
 static FfxApiResource ffxApiGetResourceByID(UnityTextureID textureID, uint32_t state = FFX_API_RESOURCE_STATE_COMPUTE_READ, uint32_t additionalUsages = 0);
 
 FSRAPI& FSRAPI::GetInstance(uint32_t id)
@@ -214,22 +214,33 @@ std::array<float, 2> FSRAPI::GetJitterOffset(int32_t index, int32_t renderWidth,
 ffx::ReturnCode FSRAPI::GenerateReactiveMask(const GenReactiveParam& genReactiveParam)
 {
     if (m_ContextCreated) {
-        void* commandList = Device::GetInstance().GetNativeCommandList();
-
+        // The textures are looked up before the command list is (see DeviceDX12::RequestState).
+        const uint32_t flags = genReactiveParam.flags;
         ffx::DispatchDescUpscaleGenerateReactiveMask genReactiveDesc{};
-        genReactiveDesc.commandList = commandList;
-        genReactiveDesc.colorOpaqueOnly = ffxApiGetResource(genReactiveParam.colorOpaqueOnly);
+        genReactiveDesc.colorOpaqueOnly = ffxApiGetResource(genReactiveParam.colorOpaqueOnly, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_COLOR_OPAQUE_ONLY) != 0);
         //genReactiveDesc.colorOpaqueOnly = ffxApiGetResourceByID(m_TextureIDs[TextureName::COLOR_OPAQUE_ONLY]);
-        genReactiveDesc.colorPreUpscale = ffxApiGetResource(genReactiveParam.colorPreUpscale);
+        genReactiveDesc.colorPreUpscale = ffxApiGetResource(genReactiveParam.colorPreUpscale, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_COLOR_PRE_UPSCALE) != 0);
         //genReactiveDesc.colorPreUpscale = ffxApiGetResourceByID(m_TextureIDs[TextureName::COLOR_PRE_UPSCALE]);
-        genReactiveDesc.outReactive = ffxApiGetResource(genReactiveParam.outReactive, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        genReactiveDesc.outReactive = ffxApiGetResource(genReactiveParam.outReactive, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_OUT_REACTIVE) != 0);
         //genReactiveDesc.outReactive = ffxApiGetResourceByID(m_TextureIDs[TextureName::REACTIVE], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        std::string missing;
+        FSRUnityPlugin::CheckTexture(missing, "colorOpaqueOnly", genReactiveParam.colorOpaqueOnly, genReactiveDesc.colorOpaqueOnly.resource);
+        FSRUnityPlugin::CheckTexture(missing, "colorPreUpscale", genReactiveParam.colorPreUpscale, genReactiveDesc.colorPreUpscale.resource);
+        FSRUnityPlugin::CheckTexture(missing, "outReactive", genReactiveParam.outReactive, genReactiveDesc.outReactive.resource);
+        if (!missing.empty()) {
+            Device::GetInstance().DiscardResources();
+            FSR_ERROR(("AMD FSR: Skipped generating the reactive mask. Missing: " + missing).c_str());
+            return ffx::ReturnCode::ErrorParameter;
+        }
+
+        void* commandList = Device::GetInstance().GetNativeCommandList();
+        genReactiveDesc.commandList = commandList;
         genReactiveDesc.renderSize.width = genReactiveParam.renderSizeWidth;
         genReactiveDesc.renderSize.height = genReactiveParam.renderSizeHeight;
         genReactiveDesc.scale = genReactiveParam.scale;
         genReactiveDesc.cutoffThreshold = genReactiveParam.cutoffThreshold;
         genReactiveDesc.binaryValue = genReactiveParam.binaryValue;
-        genReactiveDesc.flags = genReactiveParam.flags;
+        genReactiveDesc.flags = flags & ~FSRUnityPlugin::RENDER_BUFFER_ALL;
         ffx::ReturnCode retCode = ffx::Dispatch(m_Context, genReactiveDesc);
         if (retCode != ffx::ReturnCode::Ok) {
             FSR_ERROR("ffxDispatch GenerateReactiveMask failed");
@@ -243,24 +254,36 @@ ffx::ReturnCode FSRAPI::GenerateReactiveMask(const GenReactiveParam& genReactive
 ffx::ReturnCode FSRAPI::Dispatch(const DispatchParam& dispatchParam)
 {
     if (m_ContextCreated) {
-        void* commandList = Device::GetInstance().GetNativeCommandList();
-
+        // The textures are looked up before the command list is (see DeviceDX12::RequestState).
+        const uint32_t flags = dispatchParam.flags;
         ffx::DispatchDescUpscale dispatchDesc{};
-        dispatchDesc.commandList = commandList;
-        dispatchDesc.color = ffxApiGetResource(dispatchParam.color);
+        dispatchDesc.color = ffxApiGetResource(dispatchParam.color, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_COLOR) != 0);
         //dispatchDesc.color = ffxApiGetResourceByID(m_TextureIDs[TextureName::COLOR]);
-        dispatchDesc.depth = ffxApiGetResource(dispatchParam.depth);
+        dispatchDesc.depth = ffxApiGetResource(dispatchParam.depth, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_DEPTH) != 0);
         //dispatchDesc.depth = ffxApiGetResourceByID(m_TextureIDs[TextureName::DEPTH]);
-        dispatchDesc.motionVectors = ffxApiGetResource(dispatchParam.motionVectors);
+        dispatchDesc.motionVectors = ffxApiGetResource(dispatchParam.motionVectors, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_MOTION_VECTORS) != 0);
         //dispatchDesc.motionVectors = ffxApiGetResourceByID(m_TextureIDs[TextureName::MOTION_VECTORS]);
-        dispatchDesc.exposure = ffxApiGetResource(dispatchParam.exposure);
+        dispatchDesc.exposure = ffxApiGetResource(dispatchParam.exposure, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_EXPOSURE) != 0);
         //dispatchDesc.exposure = ffxApiGetResourceByID(m_TextureIDs[TextureName::EXPOSURE]);
-        dispatchDesc.reactive = ffxApiGetResource(dispatchParam.reactive);
+        dispatchDesc.reactive = ffxApiGetResource(dispatchParam.reactive, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_REACTIVE) != 0);
         //dispatchDesc.reactive = ffxApiGetResourceByID(m_TextureIDs[TextureName::REACTIVE]);
-        dispatchDesc.transparencyAndComposition = ffxApiGetResource(dispatchParam.transparencyAndComposition);
+        dispatchDesc.transparencyAndComposition = ffxApiGetResource(dispatchParam.transparencyAndComposition, FFX_API_RESOURCE_STATE_COMPUTE_READ, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_TRANSPARENCY_AND_COMPOSITION) != 0);
         //dispatchDesc.transparencyAndComposition = ffxApiGetResourceByID(m_TextureIDs[TextureName::TRANSPARENT_AND_COMPOSITION]);
-        dispatchDesc.output = ffxApiGetResource(dispatchParam.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        dispatchDesc.output = ffxApiGetResource(dispatchParam.output, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, 0, false, (flags & FSRUnityPlugin::RENDER_BUFFER_OUTPUT) != 0);
         //dispatchDesc.output = ffxApiGetResourceByID(m_TextureIDs[TextureName::OUTPUT], FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+        std::string missing;
+        FSRUnityPlugin::CheckTexture(missing, "color", dispatchParam.color, dispatchDesc.color.resource);
+        FSRUnityPlugin::CheckTexture(missing, "depth", dispatchParam.depth, dispatchDesc.depth.resource);
+        FSRUnityPlugin::CheckTexture(missing, "motionVectors", dispatchParam.motionVectors, dispatchDesc.motionVectors.resource);
+        FSRUnityPlugin::CheckTexture(missing, "output", dispatchParam.output, dispatchDesc.output.resource);
+        if (!missing.empty()) {
+            Device::GetInstance().DiscardResources();
+            FSR_ERROR(("AMD FSR: Skipped upscaling a frame. Missing: " + missing).c_str());
+            return ffx::ReturnCode::ErrorParameter;
+        }
+
+        void* commandList = Device::GetInstance().GetNativeCommandList();
+        dispatchDesc.commandList = commandList;
         dispatchDesc.jitterOffset.x = dispatchParam.jitterOffsetX;
         dispatchDesc.jitterOffset.y = dispatchParam.jitterOffsetY;
         dispatchDesc.motionVectorScale.x = dispatchParam.motionVectorScaleX;
@@ -275,7 +298,7 @@ ffx::ReturnCode FSRAPI::Dispatch(const DispatchParam& dispatchParam)
         dispatchDesc.cameraFovAngleVertical = dispatchParam.cameraFovAngleVertical;
         dispatchDesc.cameraFar = dispatchParam.cameraFar;
         dispatchDesc.cameraNear = dispatchParam.cameraNear;
-        dispatchDesc.flags = dispatchParam.flags;
+        dispatchDesc.flags = flags & ~FSRUnityPlugin::RENDER_BUFFER_ALL;
 
         ffx::ReturnCode retCode = ffx::Dispatch(m_Context, dispatchDesc);
         if (retCode != ffx::ReturnCode::Ok) {
@@ -294,7 +317,7 @@ void FSRAPI::SetTextureID(TextureName textureName, UnityTextureID textureID)
     }
 }
 
-static FfxApiResource ffxApiGetResource(void* resource, uint32_t state, uint32_t additionalUsages, bool isBuffer)
+static FfxApiResource ffxApiGetResource(void* resource, uint32_t state, uint32_t additionalUsages, bool isBuffer, bool isRenderBuffer)
 {
     UnityGfxRenderer renderer = FSRUnityPlugin::UnityGraphics->GetRenderer();
     switch (renderer) {
@@ -325,7 +348,7 @@ static FfxApiResource ffxApiGetResource(void* resource, uint32_t state, uint32_t
             }
             return result;
         };
-        void* nativeResource = Device::GetInstance().GetNativeResource(resource, nullptr, getResourceState(state));
+        void* nativeResource = Device::GetInstance().GetNativeResource(resource, nullptr, getResourceState(state), false, isRenderBuffer);
         FfxApiResource res = ffxApiGetResourceDX12(static_cast<ID3D12Resource*>(nativeResource), state);
         res.description.usage |= additionalUsages;
         return res;
@@ -383,7 +406,7 @@ static FfxApiResource ffxApiGetResource(void* resource, uint32_t state, uint32_t
             return ffxApiGetResourceVK(nativeResource, ffxApiGetBufferResourceDescriptionVK(vulkanBuffer.buffer, bufferCreateInfo, additionalUsages), state);
         } else {
             UnityVulkanImage vulkanImage = {};
-            void* nativeResource = Device::GetInstance().GetNativeResource(resource, &vulkanImage, getResourceState(state), false);
+            void* nativeResource = Device::GetInstance().GetNativeResource(resource, &vulkanImage, getResourceState(state), false, isRenderBuffer);
             VkImageCreateInfo createInfo = {};
             createInfo.imageType = vulkanImage.type;
             createInfo.format = vulkanImage.format;

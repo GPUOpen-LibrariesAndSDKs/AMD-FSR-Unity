@@ -22,8 +22,11 @@ void DeviceDX11::InternalDestroy()
     m_pUnityGraphicsD3D11 = nullptr;
 }
 
-void* DeviceDX11::GetNativeResource(void* resource, void* desc, NativeResourceState state, bool isBuffer)
+void* DeviceDX11::GetNativeResource(void* resource, void* desc, NativeResourceState state, bool isBuffer, bool isRenderBuffer)
 {
+    if (resource && isRenderBuffer) {
+        resource = m_pUnityGraphicsD3D11 != nullptr ? m_pUnityGraphicsD3D11->TextureFromRenderBuffer(static_cast<UnityRenderBuffer>(resource)) : nullptr;
+    }
     if (resource && desc) {
         D3D11_RESOURCE_DIMENSION resourceDimension;
         static_cast<ID3D11Resource*>(resource)->GetType(&resourceDimension);

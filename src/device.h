@@ -37,11 +37,15 @@ public:
     void Destroy();
     virtual UnityGfxRenderer GetDeviceType() = 0;
     virtual void* GetGraphicsInterfaces() = 0;
-    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false) = 0;
+    // resource is a native texture or buffer, or a Unity render buffer (RenderBuffer.GetNativeRenderBufferPtr) when
+    // isRenderBuffer is set, which is looked up here, on the render thread.
+    virtual void* GetNativeResource(void* resource, void* desc = nullptr, NativeResourceState state = {}, bool isBuffer = false, bool isRenderBuffer = false) = 0;
     virtual void* GetNativeResourceByID(UnityTextureID textureID, void* desc = nullptr, NativeResourceState state = {}) = 0;
     virtual void* GetNativeDevice() = 0;
     virtual void* GetNativeCommandList() = 0;
     virtual uint64_t ExecuteCommandList(void* commandList) { return 0; }
+    // Forgets the resources asked for since the last ExecuteCommandList, when a dispatch is given up.
+    virtual void DiscardResources() {}
     virtual void Wait() {}
     virtual void Wait(uint64_t fenceValue) {}
 
