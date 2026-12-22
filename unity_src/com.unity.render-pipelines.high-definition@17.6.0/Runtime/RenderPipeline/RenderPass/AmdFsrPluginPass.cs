@@ -21,6 +21,13 @@ namespace UnityEngine.Rendering.HighDefinition {
 
         private readonly UpscalerCameras _cameras = new UpscalerCameras();
         private readonly CommandBuffer _commands = new CommandBuffer { name = "AMD FSR Cleanup" };
+        private readonly PerformDynamicRes _scale;
+        /// <summary>The size the camera being set up is drawn at, as a percentage of the full one (what <see cref="_scale"/> gives HDRP).</summary>
+        private float _percentage = 100.0f;
+
+        public AmdFsrPluginPass() {
+            _scale = () => _percentage;
+        }
 
         /// <summary>Whether the plugin loaded and can run some FSR on this GPU and graphics API.</summary>
         public static bool IsSupported() {
@@ -50,24 +57,34 @@ namespace UnityEngine.Rendering.HighDefinition {
             _commands.Release();
         }
 
+        /// <summary>
+        /// With optimal settings on, has HDRP draw the camera at the size of its quality mode, from its very first frame with
+        /// FSR. HDRP's own FSR 2 draws that frame at another size, often the full one, as its context is only made during it.
+        /// FSR keeps what it needs of the last frame in textures made for the full size, and writes only where the new frame
+        /// was drawn: what a bigger first frame left past the edges of the later ones stayed there, and FSR took some of it
+        /// in along those edges, as bright lines wherever the camera turned to.
+        /// </summary>
         public void SetupDRSScaling(bool enableAutomaticSettings, Camera camera, in HDAdditionalCameraData hdCam, ref GlobalDynamicResolutionSettings settings) {
-            if (_cameras.GetState(camera)?.data is not CameraState fsrCamera || !fsrCamera.HasViews) return;
-            float percentage = 100.0f;
-            if (enableAutomaticSettings) {
-                var quality = (AMD.FSR2Quality)(hdCam.fidelityFX2SuperResolutionUseCustomQualitySettings ? hdCam.fidelityFX2SuperResolutionQuality : settings.FSR2QualitySetting);
-                percentage = 100.0f / UpscaleRatio((int)quality);
-                DynamicResolutionHandler.SetSystemDynamicResScaler(fsrCamera.ScaleDelegate, DynamicResScalePolicyType.ReturnsPercentage);
-                DynamicResolutionHandler.SetActiveDynamicScalerSlot(DynamicResScalerSlot.System);
+            if (!enableAutomaticSettings) return;
+            if (_cameras.GetState(camera) == null) {
+                // HDRP works out a camera's size with the settings it had a frame ago: before FSR, another upscaler's or none.
+                DynamicResolutionHandler.UpdateAndUseCamera(camera, settings);
+                DynamicResolutionHandler.ClearSelectedCamera();
             }
-            fsrCamera.UseAutomaticSettings(enableAutomaticSettings, percentage);
+            var quality = (AMD.FSR2Quality)(hdCam.fidelityFX2SuperResolutionUseCustomQualitySettings ? hdCam.fidelityFX2SuperResolutionQuality : settings.FSR2QualitySetting);
+            _percentage = 100.0f / UpscaleRatio((int)quality);
+            DynamicResolutionHandler.SetSystemDynamicResScaler(_scale, DynamicResScalePolicyType.ReturnsPercentage);
+            DynamicResolutionHandler.SetActiveDynamicScalerSlot(DynamicResScalerSlot.System);
         }
 
         public void Render(FSR2Pass.Parameters parameters, in UpscalerResources.CameraResources resources, CommandBuffer cmd) {
             HDCamera hdCamera = parameters.hdCamera;
             if (_cameras.GetState(hdCamera.camera)?.data is not CameraState fsrCamera) return;
             bool custom = hdCamera.fidelityFX2SuperResolutionUseCustomAttributes;
+            bool optimal = hdCamera.fidelityFX2SuperResolutionUseCustomQualitySettings ? hdCamera.fidelityFX2SuperResolutionUseOptimalSettings : parameters.drsSettings.FSR2UseOptimalSettings;
             var view = new ViewData {
                 Input = new UpscalerResolution { width = (uint)hdCamera.actualWidth, height = (uint)hdCamera.actualHeight },
+                FixedInput = optimal,
                 Output = new UpscalerResolution { width = (uint)hdCamera.finalViewport.width, height = (uint)hdCamera.finalViewport.height },
                 JitterX = hdCamera.taaJitter.x,
                 JitterY = hdCamera.taaJitter.y,
@@ -117,6 +134,8 @@ namespace UnityEngine.Rendering.HighDefinition {
 
         private struct ViewData {
             public UpscalerResolution Input;
+            /// <summary>Whether the input's size is the quality mode's (optimal settings), rather than going up and down with the load.</summary>
+            public bool FixedInput;
             public UpscalerResolution Output;
             public float JitterX;
             public float JitterY;
@@ -129,24 +148,9 @@ namespace UnityEngine.Rendering.HighDefinition {
             public float FrameMilliseconds;
         }
 
-        /// <summary>A camera's FSR: a view for each eye in XR, one otherwise, and the render size it asks HDRP for.</summary>
+        /// <summary>A camera's FSR: a view for each eye in XR, one otherwise.</summary>
         private sealed class CameraState {
             private readonly List<ViewState> _views = new List<ViewState>();
-            private bool _useAutomaticSettings;
-            private float _automaticPercentage = 100.0f;
-
-            public CameraState() {
-                ScaleDelegate = Scale;
-            }
-
-            public PerformDynamicRes ScaleDelegate { get; }
-
-            public bool HasViews => _views.Count > 0;
-
-            public void UseAutomaticSettings(bool useAutomaticSettings, float percentage) {
-                _useAutomaticSettings = useAutomaticSettings;
-                _automaticPercentage = percentage;
-            }
 
             public void Submit(HDCamera camera, in ViewData view, in UpscalerResources.CameraResources resources, CommandBuffer cmd) {
                 int viewCount = 1;
@@ -183,23 +187,24 @@ namespace UnityEngine.Rendering.HighDefinition {
                 foreach (ViewState view in _views) view.Release(cmd);
                 _views.Clear();
             }
-
-            private float Scale() {
-                return _useAutomaticSettings ? _automaticPercentage : 100.0f;
-            }
         }
 
-        /// <summary>One view's FSR context, made again when the size it upscales to changes.</summary>
+        /// <summary>
+        /// One view's FSR context, made again when the size it upscales to changes, or a quality mode's own size does: one
+        /// that had bigger frames would keep what's past the new ones' edges (see <see cref="SetupDRSScaling"/>).
+        /// </summary>
         private sealed class ViewState {
             private global::AMD.FSR _fsr;
+            private UpscalerResolution _input;
             private UpscalerResolution _output;
 
             public void Run(in ViewData view, in UpscalerResources.ViewResources textures, CommandBuffer cmd) {
-                bool fresh = _fsr == null || view.Output != _output;
+                bool fresh = _fsr == null || view.Output != _output || (view.FixedInput && view.Input != _input);
                 if (fresh) {
                     Release(cmd);
                     _fsr = new global::AMD.FSR(NextInstance());
                     _fsr.Initialize(view.Output.width, view.Output.height, InitFlags);
+                    _input = view.Input;
                     _output = view.Output;
                 }
                 var dispatch = new global::AMD.FSR.FSRExecuteParam {
